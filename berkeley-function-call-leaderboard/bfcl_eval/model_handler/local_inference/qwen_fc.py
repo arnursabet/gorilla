@@ -17,7 +17,9 @@ class QwenFCHandler(OSSHandler):
         dtype="bfloat16",
         **kwargs,
     ) -> None:
-        super().__init__(model_name, temperature, registry_name, is_fc_model, **kwargs)
+        super().__init__(
+            model_name, temperature, registry_name, is_fc_model, dtype=dtype, **kwargs
+        )
         self.model_name_huggingface = model_name
 
     @override

@@ -32,7 +32,17 @@ class OSSHandler(BaseHandler, EnforceOverrides):
         super().__init__(model_name, temperature, registry_name, is_fc_model, **kwargs)
         self.model_name_huggingface = model_name
         self.model_style = ModelStyle.OSSMODEL
-        self.dtype = dtype
+
+        # dtype: handler default, overridable via env var. Needed for consumer GPUs
+        # (e.g., Tesla T4, compute capability 7.5) where bfloat16 is unsupported and
+        # float16 must be used instead.
+        self.dtype = os.getenv("BFCL_HANDLER_DTYPE", dtype)
+
+        # Optional vLLM tuning knobs, read from env vars so that small-GPU deployments
+        # can fit a model without patching the CLI. If unset, vLLM picks its defaults
+        # (max_num_seqs=256, max_model_len=model's max_position_embeddings).
+        self.max_num_seqs = os.getenv("BFCL_VLLM_MAX_NUM_SEQS")
+        self.max_model_len = os.getenv("BFCL_VLLM_MAX_MODEL_LEN")
 
         # Will be overridden in batch_inference method
         # Used to indicate where the tokenizer and config should be loaded from
@@ -149,6 +159,19 @@ class OSSHandler(BaseHandler, EnforceOverrides):
                 raise ValueError(
                     "Model does not have a max_position_embeddings attribute or tokenizer.model_max_length attribute. Please set the max_context_length attribute in the corresponding model handler."
                 )
+
+        # If the caller clamped the server via BFCL_VLLM_MAX_MODEL_LEN, shrink our
+        # handler-side context length to match. The existing leftover_tokens_count
+        # formula derives from self.max_context_length, so capping here keeps
+        # prompt + max_tokens under the server's limit and avoids 400 errors.
+        if self.max_model_len is not None:
+            try:
+                self.max_context_length = min(
+                    self.max_context_length, int(self.max_model_len)
+                )
+            except (TypeError, ValueError):
+                pass
+
         print(f"Max context length: {self.max_context_length}")
 
         self._server_process = process = None
@@ -175,6 +198,8 @@ class OSSHandler(BaseHandler, EnforceOverrides):
                             str(gpu_memory_utilization),
                             "--trust-remote-code",
                         ]
+                        + (["--max-num-seqs", self.max_num_seqs] if self.max_num_seqs else [])
+                        + (["--max-model-len", self.max_model_len] if self.max_model_len else [])
                         + (["--enable-lora"] if enable_lora else [])
                         + (
                             ["--max-lora-rank", str(max_lora_rank)]
